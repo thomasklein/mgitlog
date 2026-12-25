@@ -1,627 +1,599 @@
-#!/bin/bash
-# mgitlog - Multi-repository Git Log Tool
-# 
-# This script enables running 'git log' across multiple Git repositories simultaneously.
-# It supports parallel processing, repository filtering, and custom pre/post processing hooks.
+#!/usr/bin/env bash
+#
+# mgitlog - run 'git log' in all your repositories at once
+# https://github.com/thomasklein/mgitlog
 #
 # Author: Thomas Klein
 # License: MIT
 
-# Exit on error, undefined variables, and pipe failures
-set -euo pipefail
+set -uo pipefail
 
-#===============================================================================
-# Configuration and Global Variables
-#===============================================================================
-TOOL_NAME="mgitlog"
-VERSION="1.3.0"
+VERSION="2.0.0"
 
-# Arrays to store multiple root directories and git arguments
-declare -a root_dirs        # Stores paths to search for repositories
-declare -a git_args=()      # Stores arguments to pass to git log
-declare -a exclude_patterns=() # Patterns for repositories to exclude
+# Invisible characters that keep the parts of a commit apart
+RS=$'\036' # starts a commit
+US=$'\037' # stands between two fields
+GS=$'\035' # replaces a line break inside a commit
 
-# Control flags and settings
-show_header="none"         # Header display mode: none, auto, always
-git_args_string=""         # Concatenated git arguments as a single string
-parallel_processes=0       # Number of parallel processes (0 = sequential)
-max_depth=2               # Maximum directory depth for repository scanning
-timeline_mode=false      # Combine all repos commits into one time-sorted timeline
-json_mode=false            # Emit a JSON array of commit objects instead of text
-summary_mode=false         # Print a one-line-per-repo activity overview
-stale_mode=false           # List repositories untouched for longer than a threshold
-stale_threshold=""         # Duration string for --mstale (e.g. 30d, 2w, 6m)
+# Settings of the shell that would disturb: CDPATH makes 'cd' print names, and git
+# sets the others in hooks and aliases, where they point to one single repository.
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
 
-# Control characters used to frame machine-readable git output.
-# US (unit separator) between fields, NUL between records (via `git log -z`).
-US=$'\x1f'
-
-# Prefer 'fd' for repository discovery when available (much faster on large
-# trees, and skips into hidden dirs cleanly). Debian/Ubuntu package it as
-# 'fdfind'. Falls back to POSIX 'find' otherwise.
-FD_BIN=""
-if command -v fd >/dev/null 2>&1; then
-    FD_BIN="fd"
-elif command -v fdfind >/dev/null 2>&1; then
-    FD_BIN="fdfind"
-fi
-
-# Export git_args for subshell access
-export git_args
-
-#===============================================================================
-# Helper Functions
-#===============================================================================
-
-# Display usage information and available options
 show_help() {
-    cat << EOF
-Usage: $TOOL_NAME [mgitlog options] [git log arguments]
+    cat <<'EOF'
+Usage: mgitlog [options] [git log options]
 
-Run 'git log' in many repositories at once. Put all mgitlog options (--m*) FIRST,
-before any git log arguments. Anything that is not an --m* option is passed on to
-git log unchanged.
+Run 'git log' in all Git repositories inside a folder. Everything that is not
+listed here goes to git log, for example --since, --author, --grep, --stat, -n
+or a path after '--'.
 
-By default, each repository's log is printed one after another. --mtimeline,
---mjson, --msummary and --mstale change the output. Use only one of them at a time.
+What to print (use only one of them):
+  (nothing)           The log of each repository, one after another
+  --mtimeline         One list of all commits, newest first, one line per commit
+  --mjson             The same list as JSON, for scripts and AI agents (needs jq)
+  --msummary          One line per repository: commits, last activity, authors
+  --mstale DURATION   Repositories without a commit for this long, such as
+                      30d, 2w, 6m or 1y
 
-Options:
-  --mroot DIR               Folder to look in. Defaults to the current folder and
-                              its direct subfolders. Can be given more than once.
-  --mheader [style]         Print a title before each repository's log.
-                              Style: 'auto' (default) shows it only when there are
-                              commits; 'always' shows it for every repository.
-  --mexclude PATTERN        Skip repositories whose path contains PATTERN.
-                              Can be given more than once (e.g. 'test' skips 'test-repo').
-  --mparallelize [NUMBER]   Process repositories in parallel (default: 4 at a time).
-  --mscandepth NUMBER       How many folder levels deep to look for repos (default: 2).
-  --mtimeline               Combine commits from all repositories into one list,
-                              ordered by date with the newest first.
-  --mjson                   Print commits as a JSON array (same order as --mtimeline).
-                              Needs 'jq'. Good for scripts and piping into jq.
-  --msummary                Print one line per repository: number of commits, when
-                              it was last active, and who. Your git log filters apply.
-  --mstale DURATION         Show only repositories with no commit for longer than
-                              DURATION (e.g. 30d, 2w, 6m, 1y; a plain number = days).
-  --help                    Show this help message.
-  --version                 Show the version number.
+Which commits:
+  --mine              Only your own, by the email address set in each repository
+
+Which repositories:
+  --mroot DIR         Folder to search. Can be used more than once. Default: the
+                      folders in 'git config mgitlog.root', or the current folder
+  --mscandepth N      How many folder levels to search (default: 3)
+  --mexclude TEXT     Skip repositories with TEXT in their path below the folder.
+                      Can be used more than once.
+
+Other:
+  --mheader STYLE     Titles between the logs: 'auto' (default), 'always' (also
+                      for repositories without matching commits) or 'never'
+  --help, --version
+
+--mtimeline, --mjson, --msummary and --mstale look at all local branches and
+worktrees. Name a branch or a range to see only that one, for example HEAD for
+the current branch.
+
+Git reads a date without a time as that day at the current time. For the whole
+day, write --since="2026-12-18 00:00".
 
 Examples:
-  # Show each repository's log under ~/projects, with a title per repo
-  $TOOL_NAME --mroot ~/projects --mheader
+  # What did I do this week, in all my projects?
+  mgitlog --mroot ~/projects --mtimeline --mine --since="1 week ago"
 
-  # One combined timeline of your commits across all repos this week
-  $TOOL_NAME --mroot ~/projects --mtimeline --author="you@example.com" --since="1 week ago"
+  # What is not pushed yet?
+  mgitlog --mroot ~/projects --mtimeline --not --remotes
 
-  # Overview: commits, last activity and authors, one line per repo
-  $TOOL_NAME --mroot ~/projects --msummary --since="1 month ago"
-
-  # Repositories with no commit in the last 30 days
-  $TOOL_NAME --mroot ~/projects --mstale 30d
-
-  # Machine-readable JSON for scripting (requires jq)
-  $TOOL_NAME --mroot ~/projects --mjson | jq '.[].subject'
+  # Where did something happen this month?
+  mgitlog --mroot ~/projects --msummary --since="1 month ago"
 EOF
 }
 
-# Execute a command in a specific directory with error handling
-# Args:
-#   $1 - Directory to execute in
-#   $2 - Command to execute
-#   $3 - Error message if command fails
-execute_in_dir() {
-    local dir="$1"
-    local cmd="$2"
-    local error_msg="${3:-Command failed}"
-    
-    (pushd "$dir" >/dev/null && eval "$cmd"; popd >/dev/null) || {
-        echo "Warning: $error_msg in $dir" >&2
-        return 1
-    }
-}
-
-# Format repository output with optional headers
-# Args:
-#   $1 - Repository path
-#   $2 - Git command output content
-#   $3 - Whether to show repository headers
-format_repo_output() {
-    local repo_path="$1"
-    local content="$2"
-    local header_mode="$3"
-    
-    if [[ "$header_mode" == "always" ]] || [[ "$header_mode" == "auto" && -n "$content" ]]; then
-        local repo_name
-        repo_name=$(basename "$repo_path" | tr '[:lower:]' '[:upper:]')
-        printf '\n%s [%s]\n' "$repo_name" "$repo_path"
-        printf '%s\n\n' "----------------------------------------"
-    fi
-    # Use printf (not echo -e) so backslash sequences in commit text are preserved verbatim
-    [[ -n "$content" ]] && printf '%s\n\n' "$content"
-    printf '\n'
-}
-
-# Process a single repository: run git log and format the output.
-# Args:
-#   $1 - Path to repository
-#   $2 - Show header flag
-#   $3 - Git arguments string
-process_repository() {
-    local repo_path="$1"
-    local show_header="$2"
-    local git_args_str="$3"
-
-    [[ -z "$repo_path" ]] && return
-
-    # Execute git log with provided arguments
-    local git_output=""
-    if [[ -n "$git_args_str" ]]; then
-        git_output=$(execute_in_dir "$repo_path" "git --no-pager log $git_args_str") || return
-    else
-        git_output=$(execute_in_dir "$repo_path" "git --no-pager log") || return
-    fi
-
-    # Always format output if header mode is 'always', otherwise only when we have git output
-    if [[ "$show_header" == "always" ]] || [[ -n "$git_output" ]]; then
-        format_repo_output "$repo_path" "$git_output" "$show_header"
-    fi
-}
-
-# Check if a path matches any exclusion patterns
-# Args:
-#   $1 - Path to check
-# Returns:
-#   0 if path should be excluded, 1 otherwise
-is_excluded() {
-    local path="$1"
-    
-    if (( ${#exclude_patterns[@]} > 0 )); then
-        for pattern in "${exclude_patterns[@]}"; do
-            [[ "$path" == *"$pattern"* ]] && return 0  # Path matches exclusion pattern
-        done
-    fi
-    return 1  # Path should not be excluded
-}
-
-# Find all Git repositories under a directory
-# Uses find with optimization flags and respects max_depth setting
-# Args:
-#   $1 - Root directory to search
-find_git_repos() {
-    local dir="$1"
-    [[ ! -d "$dir" ]] && { echo "Error: Directory does not exist: $dir" >&2; return 1; }
-
-    # If the directory itself is a git repo, return it (unless excluded).
-    # Use -e (not -d): linked worktrees and submodules use a .git *file*, not a dir.
-    if [[ -e "$dir/.git" ]]; then
-        is_excluded "$dir" || echo "$dir"
-        return
-    fi
-
-    # Find all .git entries (dirs or worktree/submodule files) and output their
-    # parent paths. Both backends follow symlinks and match the literal name
-    # '.git'; depth is relative to "$dir" with identical semantics.
-    {
-        if [[ -n "$FD_BIN" ]]; then
-            "$FD_BIN" --hidden --no-ignore --follow --absolute-path \
-                --max-depth "$max_depth" '^\.git$' "$dir" 2>/dev/null
-        else
-            # -L follows symlinks for more thorough scanning
-            find -L "$dir" -maxdepth "$max_depth" -name .git -prune 2>/dev/null
-        fi
-    } | while read -r gitdir; do
-        local repo_path
-        repo_path=$(dirname "$gitdir")
-        is_excluded "$repo_path" || printf '%s\n' "$repo_path"
-    done
-}
-
-# Export functions needed for parallel processing
-export -f execute_in_dir
-export -f format_repo_output
-export -f process_repository
-export -f is_excluded
-
-#===============================================================================
-# Timeline / JSON Output
-#===============================================================================
-
-# Machine-readable git log format. Fields are US-separated; commits are
-# NUL-separated by `git log -z`. The leading field is the committer Unix
-# timestamp, used as the cross-repo sort key.
-#   1:%ct  2:%H  3:%an  4:%ae  5:%aI  6:%cI  7:%s  8:%b
-MACHINE_FMT='%ct%x1f%H%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b'
-
-# Emit one machine record per commit for a repo, with the repo path injected
-# as a second field so downstream rendering knows where each commit came from.
-# Output records stay NUL-separated.
-# Args: $1 repo path, $2 git args string
-emit_repo_records() {
-    local repo="$1" git_args_str="$2"
-
-    # Stream git's NUL-separated output directly into the loop. We must NOT
-    # capture it with $(...), because command substitution strips NUL bytes
-    # and would merge every commit of a repo into a single record.
-    # Re-emit each record as: <ct> US <repo> US <rest...> NUL
-    local rec ct rest
-    while IFS= read -r -d '' rec || [[ -n "$rec" ]]; do
-        [[ -z "$rec" ]] && continue
-        ct=${rec%%"$US"*}
-        rest=${rec#*"$US"}
-        printf '%s%s%s%s%s\0' "$ct" "$US" "$repo" "$US" "$rest"
-    done < <(execute_in_dir "$repo" \
-        "git --no-pager log -z $git_args_str --pretty=format:'$MACHINE_FMT'" 2>/dev/null)
-}
-
-# Collect records from every repo under all roots into one NUL-delimited,
-# newest-first stream on stdout. Collection is sequential so the merge is
-# deterministic; per-repo git calls dominate cost, not the merge.
-collect_all_records() {
-    local root repo
-    for root in "${root_dirs[@]}"; do
-        while IFS= read -r repo; do
-            emit_repo_records "$repo" "$git_args_string"
-        done < <(find_git_repos "$root")
-    done | sort -z -t "$US" -k1,1 -nr
-}
-
-# Render the collected stream as a unified, git-log-like text view.
-render_timeline() {
-    local rec
-    local ct repo hash an ae aI cI subject body repo_name
-    while IFS= read -r -d '' rec || [[ -n "$rec" ]]; do
-        [[ -z "$rec" ]] && continue
-        # shellcheck disable=SC2034  # ct/aI are parsed for position but not shown in text view
-        IFS="$US" read -r ct repo hash an ae aI cI subject body <<< "$rec"
-        repo_name=$(basename "$repo" | tr '[:lower:]' '[:upper:]')
-        printf 'commit %s  [%s]\n' "$hash" "$repo_name"
-        printf 'Author: %s <%s>\n' "$an" "$ae"
-        printf 'Date:   %s\n\n' "$cI"
-        printf '    %s\n' "$subject"
-        [[ -n "$body" ]] && printf '%s\n' "$body" | sed 's/^/    /'
-        printf '\n'
-    done
-}
-
-# Render the collected stream as a JSON array via a single jq invocation.
-# jq does the escaping, so commit text with quotes/backslashes/newlines is safe.
-render_json() {
-    jq -Rs '
-        split("\u0000")
-        | map(select(length > 0))
-        | map(split("\u001f"))
-        | map({
-            repo:        .[1],
-            hash:        .[2],
-            author:      { name: .[3], email: .[4] },
-            author_date: .[5],
-            commit_date: .[6],
-            timestamp:   (.[0] | tonumber),
-            subject:     .[7],
-            body:        (.[8] // "")
-          })
-    '
+fail() {
+    printf 'mgitlog: %s\n' "$1" >&2
+    exit 1
 }
 
 #===============================================================================
-# Activity Summary & Stale Detection
+# Read the options
 #===============================================================================
 
-# Parse a duration like 30d, 2w, 6m, 1y (a bare number means days) into seconds.
-# Prints the number of seconds on success; returns 1 on invalid input.
-parse_duration() {
-    local spec="$1" num unit
-    [[ "$spec" =~ ^([0-9]+)([dwmy]?)$ ]] || return 1
-    num="${BASH_REMATCH[1]}"
-    unit="${BASH_REMATCH[2]:-d}"
-    case "$unit" in
-        d) printf '%s\n' "$((num * 86400))" ;;
-        w) printf '%s\n' "$((num * 604800))" ;;
-        m) printf '%s\n' "$((num * 2592000))" ;;   # 30-day month
-        y) printf '%s\n' "$((num * 31536000))" ;;  # 365-day year
-        *) return 1 ;;
-    esac
-}
+mode=log       # what to print: log, timeline, json, summary or stale
+mine=false     # only the user's own commits
+roots=()       # folders to search
+levels=3       # how many folder levels to search
+excludes=()    # skip repositories with one of these in their path
+header=auto    # titles between the logs: auto, always or never
+stale_after="" # the duration of --mstale
+git_args=()    # everything else goes to git log
 
-# Emit one NUL-terminated, US-delimited summary record for a repo:
-#   <last_ct> US <repo_name> US <count> US <last_relative> US <authors>
-# Honors the user's git log arguments (e.g. --since, --author). At most three
-# distinct authors are shown, with "+N" for the rest. last_ct is the sort key.
-summarize_repo() {
-    local repo="$1" git_args_str="$2"
-    local count=0 last_ct=0 last_cr="" authors_seen="" distinct=0
-    local ct cr an
-    while IFS="$US" read -r ct cr an; do
-        count=$((count + 1))
-        if (( count == 1 )); then last_ct="$ct"; last_cr="$cr"; fi
-        # Dedupe authors with a comma-delimited membership test (no assoc arrays in bash 3.2)
-        case ",$authors_seen," in
-            *",$an,"*) ;;
-            *) authors_seen="${authors_seen:+$authors_seen,}$an"; distinct=$((distinct + 1)) ;;
-        esac
-    done < <(execute_in_dir "$repo" \
-        "git --no-pager log $git_args_str --pretty=tformat:'%ct%x1f%cr%x1f%an'" 2>/dev/null)
-
-    local repo_name authors
-    repo_name=$(basename "$repo")
-    if (( distinct == 0 )); then
-        authors="-"
-    else
-        authors="$authors_seen"
-        (( distinct > 3 )) && authors="$(printf '%s' "$authors_seen" | cut -d, -f1-3) +$((distinct - 3))"
-        authors="${authors//,/, }"   # comma-only internally (for dedupe); space out for display
+set_mode() {
+    if [[ $mode != log && $mode != "$1" ]]; then
+        fail "use only one of --mtimeline, --mjson, --msummary and --mstale"
     fi
-    (( count == 0 )) && last_cr="-"
-    printf '%s%s%s%s%s%s%s%s%s\0' \
-        "$last_ct" "$US" "$repo_name" "$US" "$count" "$US" "$last_cr" "$US" "$authors"
+    mode=$1
 }
 
-# Render collected summary records as an aligned table (no external deps so it
-# works the same on macOS and Linux). Two passes: measure widths, then print.
-render_summary() {
-    local -a r_name r_count r_last r_auth
-    local rec name count last auth
-    local w_name=4 w_count=7 w_last=13   # widths of headers REPO / COMMITS / LAST ACTIVITY
-    while IFS= read -r -d '' rec || [[ -n "$rec" ]]; do
-        [[ -z "$rec" ]] && continue
-        # shellcheck disable=SC2034  # first field is the sort key, consumed upstream
-        local last_ct
-        IFS="$US" read -r last_ct name count last auth <<< "$rec"
-        r_name+=("$name"); r_count+=("$count"); r_last+=("$last"); r_auth+=("$auth")
-        (( ${#name} > w_name )) && w_name=${#name}
-        (( ${#count} > w_count )) && w_count=${#count}
-        (( ${#last} > w_last )) && w_last=${#last}
-    done
-    printf '%-*s  %*s  %-*s  %s\n' \
-        "$w_name" "REPO" "$w_count" "COMMITS" "$w_last" "LAST ACTIVITY" "AUTHORS"
-    local i
-    for i in "${!r_name[@]}"; do
-        printf '%-*s  %*s  %-*s  %s\n' \
-            "$w_name" "${r_name[$i]}" "$w_count" "${r_count[$i]}" \
-            "$w_last" "${r_last[$i]}" "${r_auth[$i]}"
-    done
-}
-
-# Emit a NUL-terminated record for a repo only if it is stale (last commit older
-# than the cutoff, or no commits at all):
-#   <last_ct> US <repo_name> US <last_relative> US <last_date>
-# Repos with no commits sort first (key 0).
-check_stale_repo() {
-    local repo="$1" git_args_str="$2" cutoff="$3"
-    local repo_name line ct cr cs
-    repo_name=$(basename "$repo")
-    line=$(execute_in_dir "$repo" \
-        "git --no-pager log -1 $git_args_str --pretty=format:'%ct%x1f%cr%x1f%cs'" 2>/dev/null) || line=""
-    if [[ -z "$line" ]]; then
-        printf '%s%s%s%s%s%s%s\0' "0" "$US" "$repo_name" "$US" "no commits" "$US" "-"
-        return
-    fi
-    IFS="$US" read -r ct cr cs <<< "$line"
-    if (( ct < cutoff )); then
-        printf '%s%s%s%s%s%s%s\0' "$ct" "$US" "$repo_name" "$US" "$cr" "$US" "$cs"
-    fi
-}
-
-# Render collected stale records as an aligned table.
-render_stale() {
-    local -a s_name s_last s_date
-    local rec name last date count=0
-    local w_name=4 w_last=11   # widths of headers REPO / LAST COMMIT
-    while IFS= read -r -d '' rec || [[ -n "$rec" ]]; do
-        [[ -z "$rec" ]] && continue
-        # shellcheck disable=SC2034  # first field is the sort key, consumed upstream
-        local ct
-        IFS="$US" read -r ct name last date <<< "$rec"
-        s_name+=("$name"); s_last+=("$last"); s_date+=("$date"); count=$((count + 1))
-        (( ${#name} > w_name )) && w_name=${#name}
-        (( ${#last} > w_last )) && w_last=${#last}
-    done
-    if (( count == 0 )); then
-        echo "No stale repositories."
-        return
-    fi
-    printf '%-*s  %-*s  %s\n' "$w_name" "REPO" "$w_last" "LAST COMMIT" "DATE"
-    local i
-    for i in "${!s_name[@]}"; do
-        printf '%-*s  %-*s  %s\n' \
-            "$w_name" "${s_name[$i]}" "$w_last" "${s_last[$i]}" "${s_date[$i]}"
-    done
-}
-
-#===============================================================================
-# Argument Parsing
-#===============================================================================
-
-# Flag to indicate if we have started processing git log arguments
-git_args_started=false
-
-while [[ $# -gt 0 ]]; do
+while (($#)); do
     case $1 in
+        # --mroot=DIR means the same as --mroot DIR
+        --mroot=* | --mscandepth=* | --mexclude=* | --mheader=* | --mstale=*)
+            set -- "${1%%=*}" "${1#*=}" "${@:2}"
+            ;;
+    esac
+    case $1 in
+        --mroot | --mscandepth | --mexclude | --mstale)
+            [[ -n ${2:-} ]] || fail "$1 needs a value, see mgitlog --help"
+            ;;
+    esac
+    case $1 in
+        --help | -h)
+            show_help
+            exit
+            ;;
         --version)
             echo "$VERSION"
-            exit 0
+            exit
             ;;
-        --help)
-            show_help
-            exit 0
-            ;;
-        --m*)
-            if $git_args_started; then
-                echo "Error: All mgitlog options (--m*) must appear before git log arguments" >&2
-                show_help >&2
-                exit 1
-            fi
-            case $1 in
-                --mroot)
-                    if [[ -n "${2:-}" ]]; then
-                        # Expand a leading ~ without eval (avoids command injection)
-                        mroot="$2"
-                        # shellcheck disable=SC2088  # these are case patterns, not tilde expansion
-                        case "$mroot" in
-                            "~")    mroot="$HOME" ;;
-                            "~/"*)  mroot="$HOME/${mroot#\~/}" ;;
-                        esac
-                        root_dirs+=("$mroot")
-                        shift 2
-                    else
-                        echo "Error: --mroot requires a directory argument" >&2
-                        show_help >&2
-                        exit 1
-                    fi
-                    ;;
-                --mheader)
-                    if [[ "${2:-}" =~ ^(auto|always)$ ]]; then
-                        show_header="$2"
-                        shift 2
-                    else
-                        show_header="auto"
-                        shift
-                    fi
-                    ;;
-                --mexclude)
-                    if [[ -n "${2:-}" ]]; then
-                        exclude_patterns+=("$2")
-                        shift 2
-                    else
-                        echo "Error: --mexclude requires a pattern argument" >&2
-                        show_help >&2
-                        exit 1
-                    fi
-                    ;;
-                --mparallelize)
-                    parallel_processes="${2:-4}"
-                    if ! [[ "$parallel_processes" =~ ^[0-9]+$ ]]; then
-                        parallel_processes=4
-                        shift
-                    else
-                        shift 2
-                    fi
-                    ;;
-                --mscandepth)
-                    if [[ -n "${2:-}" ]] && [[ "$2" =~ ^[0-9]+$ ]]; then
-                        max_depth="$2"
-                        shift 2
-                    else
-                        echo "Error: --mscandepth requires a numeric argument" >&2
-                        show_help >&2
-                        exit 1
-                    fi
-                    ;;
-                --mtimeline)
-                    timeline_mode=true
-                    shift
-                    ;;
-                --mjson)
-                    json_mode=true
-                    shift
-                    ;;
-                --msummary)
-                    summary_mode=true
-                    shift
-                    ;;
-                --mstale)
-                    if [[ -n "${2:-}" ]]; then
-                        stale_threshold="$2"
-                        stale_mode=true
-                        shift 2
-                    else
-                        echo "Error: --mstale requires a duration (e.g. 30d, 2w)" >&2
-                        show_help >&2
-                        exit 1
-                    fi
-                    ;;
-                *)
-                    echo "Error: Unknown mgitlog option: $1" >&2
-                    show_help >&2
-                    exit 1
-                    ;;
-            esac
-            ;;
-        *)
-            git_args_started=true
-            git_args+=("$1")
+        --mtimeline | --mjson | --msummary) set_mode "${1#--m}" ;;
+        --mstale)
+            set_mode stale
+            stale_after=$2
             shift
             ;;
+        --mine) mine=true ;;
+        --mroot)
+            roots+=("$2")
+            shift
+            ;;
+        --mscandepth)
+            [[ $2 =~ ^[0-9]+$ ]] || fail "--mscandepth needs a number, not '$2'"
+            levels=$2
+            shift
+            ;;
+        --mexclude)
+            excludes+=("$2")
+            shift
+            ;;
+        --mheader)
+            header=auto
+            if [[ ${2:-} =~ ^(auto|always|never)$ ]]; then
+                header=$2
+                shift
+            fi
+            ;;
+        --mparallelize) fail "--mparallelize is gone, repositories are always read in parallel now" ;;
+        --)
+            git_args+=("$@")
+            break
+            ;;
+        *) git_args+=("$1") ;;
     esac
+    shift
+done
+
+command -v git >/dev/null || fail "git is not installed"
+# On macOS, /usr/bin/git only looks for the real git and starts it. Calling that one
+# directly is more than twice as fast.
+git_folder=$(git --exec-path) || exit 1
+PATH=$git_folder:$PATH
+
+if [[ $mode == json ]]; then
+    command -v jq >/dev/null || fail "--mjson needs jq, see https://jqlang.org"
+fi
+
+if [[ $mode == stale ]]; then
+    [[ $stale_after =~ ^([0-9]+)([dwmy]?)$ ]] ||
+        fail "--mstale needs a duration such as 30d, 2w, 6m or 1y, not '$stale_after'"
+    case ${BASH_REMATCH[2]} in
+        w) days=7 ;;
+        m) days=30 ;;
+        y) days=365 ;;
+        *) days=1 ;;
+    esac
+    stale_before=$(($(date +%s) - 10#${BASH_REMATCH[1]} * days * 86400))
+fi
+
+#-------------------------------------------------------------------------------
+# The timeline and the other overviews print their own lines. So take out the
+# git log options that would change these lines, and remember what they ask for.
+#-------------------------------------------------------------------------------
+
+text="%C(auto)%h%C(auto,reset)  %s" # what the timeline shows for each commit
+$mine || text+="  %C(auto,dim)(%aN)%C(auto,reset)"
+limit=-1             # -n, counts for the whole list and not for each repository
+oldest_first=false   # --reverse
+names_branches=false # --all, --branches and similar options
+words=()             # what could be a branch, a range or a path
+
+read_git_args() {
+    local previous="" kept=() not=0
+    while (($#)); do
+        case $1 in
+            --) break ;;
+            --oneline | --pretty=oneline | --format=oneline) ;; # the timeline does that anyway
+            --pretty | --pretty=medium | --format=medium)
+                text="%C(auto)commit %H%C(auto,reset)%nAuthor: %aN <%aE>%nDate:   %ad%n%n%w(0,4,4)%B"
+                ;;
+            --pretty=*%* | --format=*%*)
+                text=${1#*=}
+                text=${text#format:}
+                text=${text#tformat:}
+                ;;
+            --pretty=* | --format=*)
+                fail "$1 doesn't work with --m$mode, use --oneline, --pretty=medium or --format='%h %s'"
+                ;;
+            --graph | --show-signature | --skip | --skip=*) fail "$1 only works without --m$mode" ;;
+            --reverse) oldest_first=true ;;
+            *) kept+=("$1") ;;
+        esac
+        case $1 in
+            --max-count=*) limit=${1#*=} ;;
+            -n?*) limit=${1#-n} ;;
+            -[0-9]*) limit=${1#-} ;;
+            --not) not=$((1 - not)) ;; # what follows is only left out
+            --all | --branches* | --tags* | --remotes* | --glob=*) ((not)) || names_branches=true ;;
+            -*) ;;
+            *)
+                case $previous in
+                    -n | --max-count) limit=$1 ;;
+                    --author | --committer | --grep | --since | --after | --until | --before | --date | -S | -G) ;;
+                    *) ((not)) || [[ $1 == ^* ]] || words+=("$1") ;;
+                esac
+                ;;
+        esac
+        previous=$1
+        shift
+    done
+    git_args=(${kept[@]+"${kept[@]}"} "$@")
+}
+
+[[ $mode != log ]] && read_git_args ${git_args[@]+"${git_args[@]}"}
+
+#===============================================================================
+# Find the repositories
+#===============================================================================
+
+repo_paths=() # folder of each repository
+repo_names=() # its path below the searched folder, shown in the output
+seen=$'\n'    # all paths so far, to add none twice
+
+# Search a folder, but skip hidden folders and node_modules. The search ends at each
+# repository. Only the root folder can be one and have others inside, for example a
+# main project with submodules.
+#   $1 = folder   $2 = its path below the root folder   $3 = levels left
+find_repos() {
+    local dir=$1 name=$2 left=$3 text child child_name
+    for text in ${excludes[@]+"${excludes[@]}"}; do
+        [[ $name == *"$text"* ]] && return
+    done
+    if [[ -f $dir/.git || -f $dir/.git/HEAD ]]; then # .git is a file in worktrees and submodules
+        if [[ $seen != *$'\n'"$dir"$'\n'* ]]; then
+            seen+=$dir$'\n'
+            repo_paths+=("$dir")
+            repo_names+=("${name:+$prefix}${name:-${dir##*/}}")
+        fi
+        [[ -z $name ]] || return
+    fi
+    ((left > 0)) || return
+    for child in "$dir"/*; do
+        child_name=${child##*/}
+        [[ -d $child && $child_name != node_modules ]] || continue
+        if [[ -L $child ]]; then child=$(cd -P -- "$child" && pwd) || continue; fi
+        find_repos "$child" "${name:+$name/}$child_name" $((left - 1))
+    done
+}
+
+# All overviews look at all branches of a repository. A linked worktree has the
+# same branches, so leave it out if its main repository is in the list too.
+drop_worktrees() {
+    local i dir git_dir git_dirs=() paths=() names=()
+    for dir in "${repo_paths[@]}"; do
+        [[ -d $dir/.git ]] && git_dirs+=("$dir/.git")
+    done
+    for i in "${!repo_paths[@]}"; do
+        dir=${repo_paths[i]}
+        if [[ -f $dir/.git ]]; then
+            git_dir=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+            for dir in ${git_dirs[@]+"${git_dirs[@]}"}; do
+                [[ $dir -ef $git_dir ]] && continue 2
+            done
+            git_dirs+=("$git_dir")
+        fi
+        paths+=("${repo_paths[i]}")
+        names+=("${repo_names[i]}")
+    done
+    repo_paths=("${paths[@]}")
+    repo_names=("${names[@]}")
+}
+
+if ((${#roots[@]} == 0)); then
+    while IFS= read -r root; do
+        roots+=("$root")
+    done < <(git config --get-all --type=path mgitlog.root)
+fi
+((${#roots[@]})) || roots=("$PWD")
+
+for root in "${roots[@]}"; do
+    [[ $root =~ ^~(/|$) ]] && root=$HOME${root:1} # the shell leaves the ~ in --mroot=~/projects
+    dir=$(cd -P -- "$root" 2>/dev/null && pwd) || fail "can't open the folder $root"
+    prefix=""
+    ((${#roots[@]} > 1)) && prefix=${dir##*/}/ # tells work/api and private/api apart
+    find_repos "$dir" "" "$levels"
+done
+
+((${#repo_paths[@]})) || fail "no Git repositories found in ${roots[*]} ($levels folder levels searched)"
+[[ $mode != log ]] && drop_worktrees
+
+name_width=0
+for name in "${repo_names[@]}"; do
+    ((${#name} > name_width)) && name_width=${#name}
 done
 
 #===============================================================================
-# Main Execution
+# Read one repository
 #===============================================================================
 
-# Use current directory if no roots specified
-[[ ${#root_dirs[@]} -eq 0 ]] && root_dirs+=("$(pwd)")
-
-# Convert all paths to absolute paths
-for i in "${!root_dirs[@]}"; do
-    if pushd "${root_dirs[i]}" >/dev/null 2>/dev/null; then
-        root_dirs[i]="$(pwd)"
-        popd >/dev/null
-    else
-        echo "Error: Cannot access directory: ${root_dirs[i]}" >&2
-        exit 1
+# Run git log. $1 = folder, the rest are our own options
+git_log() {
+    local dir=$1 args=("${@:2}") email key value
+    if $mine; then
+        while IFS= read -r email; do
+            if [[ " ${git_args[*]-} " != *" -F "* && " ${git_args[*]-} " != *" --fixed-strings "* ]]; then
+                email=${email//./[.]}
+                email=${email//+/[+]}
+            fi
+            args+=("--author=<$email>")
+        done < <(git -C "$dir" config --get-all user.email)
+        if [[ " ${args[*]-} " != *" --author="* ]]; then
+            echo "--mine needs your email address, set it with: git config --global user.email you@example.com" >&2
+            return 1
+        fi
     fi
-done
-
-# Convert git_args array to string
-[[ ${#git_args[@]} -gt 0 ]] && printf -v git_args_string '%q ' "${git_args[@]}"
-
-# --mjson reuses the timeline collection path; validate jq is available.
-if [[ "$json_mode" == true ]]; then
-    timeline_mode=true
-    if ! command -v jq >/dev/null 2>&1; then
-        echo "Error: --mjson requires 'jq' to be installed" >&2
-        exit 1
+    # The overviews look at all branches, unless the user names a branch or a range
+    if [[ $mode != log ]] && ! $names_branches && [[ ${#words[@]} == 0 ||
+        -z $(git -C "$dir" rev-parse --revs-only --no-flags "${words[@]}" 2>/dev/null) ]]; then
+        args+=(--branches)
+        [[ $mode == stale ]] && args+=(--remotes)
+        # A worktree doesn't need a branch, so add what is checked out in each one
+        while read -r key value; do
+            [[ $key == HEAD && $value == *[!0]* ]] && args+=("$value")
+        done < <(git -C "$dir" worktree list --porcelain)
     fi
+    git -C "$dir" log ${args[@]+"${args[@]}"} ${git_args[@]+"${git_args[@]}"} && return
+    # A new repository without commits is not an error
+    git -C "$dir" symbolic-ref -q HEAD >/dev/null && ! git -C "$dir" rev-parse -q --verify HEAD >/dev/null
+}
+
+# Print what the current mode needs from repository number $1
+read_repo() {
+    local dir=${repo_paths[$1]} name=${repo_names[$1]} gap commit
+    local start="%x1e%ct%x1f%H%x1f" safe_name=${repo_names[$1]//\%/%%}
+    case $mode in
+        log) git_log "$dir" ;;
+        timeline)
+            printf -v gap '%*s' $((name_width - ${#name})) ""
+            git_log "$dir" --no-show-signature --date=format-local:"%Y-%m-%d %H:%M" \
+                --pretty=format:"$start%cd  %C(auto,cyan)$safe_name%C(auto,reset)$gap  $text"
+            ;;
+        json)
+            git_log "$dir" --no-show-signature --encoding=UTF-8 \
+                --pretty=format:"$start$safe_name$US${dir//\%/%%}$US%aN%x1f%aE%x1f%aI%x1f%cI%x1f%s%x1f%b%x1f"
+            ;;
+        summary)
+            git_log "$dir" --no-show-signature --pretty=format:"%x1e%ct%x1f%cr%x1f%aN" |
+                name=$name LC_ALL=C awk -F "$US" -v OFS="$US" '
+                    /^\036/ {
+                        commits++
+                        time = substr($1, 2) + 0
+                        if (time > newest) { newest = time; last = $2 }
+                        if (!seen[$3]++ && ++people <= 3) authors = authors (people > 1 ? ", " : "") $3
+                    }
+                    END {
+                        if (people > 3) authors = authors " +" people - 3
+                        print newest + 0, ENVIRON["name"], commits + 0, commits ? last : "-", commits ? authors : "-"
+                    }'
+            ;;
+        stale)
+            commit=$(git_log "$dir" -1 --no-show-signature --pretty=format:"%ct$US$safe_name$US%cr$US%cs") || return
+            if [[ -z $commit ]]; then
+                commit="no commits"
+                git -C "$dir" rev-parse -q --verify HEAD >/dev/null && commit="no matching commits"
+                commit=0$US$name$US$commit$US-
+            fi
+            printf '%s\n' "${commit%%$'\n'*}" # only the first line, without --stat and the like
+            ;;
+    esac
+}
+
+#===============================================================================
+# Print the result
+#===============================================================================
+
+print_log() {
+    [[ -s $tmp/$1 || $header == always ]] || return
+    {
+        [[ $header == never ]] ||
+            printf '%s [%s]\n----------------------------------------\n\n' "${repo_names[$1]}" "${repo_paths[$1]}"
+        cat "$tmp/$1"
+        echo
+    } 2>/dev/null || exit 141 # nobody reads any more, for example after '| head'
+}
+
+# One line per commit: time, hash, text. Newest first, and each commit only once,
+# even if it is in several clones of a repository.
+sorted_commits() {
+    cat "${results[@]}" | LC_ALL=C awk -v RS="$RS" -v gs="$GS" '
+        function finish() {
+            sub(/\n+$/, "", commit)
+            gsub(/\n/, gs, commit)
+            if (commit != "") print commit
+            commit = ""
+        }
+        /^[0-9]+\037[0-9a-f]+\037/ {
+            finish()
+            split($0, field, "\037")
+            skip = seen[field[2]]++
+        }
+        !skip { commit = commit $0 } # without a time and a hash, it is still the same commit
+        END { finish() }' |
+        LC_ALL=C sort -s -t "$US" -k1,1nr |
+        LC_ALL=C awk -v limit="$limit" -v oldest_first="$oldest_first" '
+            limit >= 0 && NR > limit { next }
+            oldest_first == "true" { line[++lines] = $0; next }
+            { print }
+            END { while (lines) print line[lines--] }'
+}
+
+show_timeline() {
+    LC_ALL=C awk '{
+        sub(/^[^\037]*\037[^\037]*\037/, "")
+        breaks = gsub(/\035/, "\n")
+        print
+        if (breaks) print ""
+    }'
+}
+
+show_json() {
+    jq -Rn '[inputs | split("\u001f") | {
+        repo: .[2],
+        path: .[3],
+        hash: .[1],
+        author: { name: .[4], email: .[5] },
+        author_date: .[6],
+        commit_date: .[7],
+        timestamp: (.[0] | tonumber),
+        subject: .[8],
+        body: (.[9] | split("\u001d") | join("\n") | rtrimstr("\n"))
+    }]'
+}
+
+show_summary() {
+    {
+        echo "REPO${US}COMMITS${US}LAST ACTIVITY${US}AUTHORS"
+        LC_ALL=C sort -s -t "$US" -k1,1nr "${results[@]}" | cut -d "$US" -f 2-
+    } | show_table
+}
+
+show_stale() {
+    LC_ALL=C sort -s -t "$US" -k1,1n "${results[@]}" |
+        LC_ALL=C awk -F "$US" -v before="$stale_before" '
+            $1 + 0 < before {
+                if (!rows++) print "REPO\037LAST COMMIT\037DATE"
+                sub(/^[0-9]+\037/, "")
+                print
+            }
+            END { if (!rows) print "No stale repositories." }' | show_table
+}
+
+# Align the columns
+show_table() {
+    LC_ALL=C awk -F "$US" '
+        function length_of(s) { gsub(/[\200-\277]/, "", s); return length(s) } # in characters, not bytes
+        {
+            for (c = 1; c <= NF; c++) {
+                cell[NR, c] = $c
+                if (length_of($c) > width[c]) width[c] = length_of($c)
+            }
+            columns = NF
+        }
+        END {
+            for (r = 1; r <= NR; r++) {
+                line = ""
+                for (c = 1; c <= columns; c++) {
+                    gap = ""
+                    while (length(gap) < width[c] - length_of(cell[r, c])) gap = gap " "
+                    line = line (cell[1, c] == "COMMITS" ? gap cell[r, c] : cell[r, c] gap) "  "
+                }
+                sub(/ +$/, "", line)
+                print line
+            }
+        }'
+}
+
+# Say once what went wrong, with all repositories that have the same problem
+report_failures() {
+    local i line message
+    for i in "${failed[@]}"; do
+        message=""
+        while IFS= read -r line; do
+            [[ $line == "fatal: "* ]] && message=${line#fatal: } && break
+            message=${message:-$line}
+        done <"$tmp/$i.err"
+        printf '%s\n' "$message$US${repo_names[i]}"
+    done | LC_ALL=C awk -F "$US" -v all="$((${#failed[@]} == ${#repo_paths[@]}))" '
+        !count[$1]++ { problem[++problems] = $1; names[$1] = $2; next }
+        count[$1] <= 5 { names[$1] = names[$1] ", " $2 }
+        END {
+            for (i = 1; i <= problems; i++) {
+                p = problem[i]
+                more = count[p] > 5 ? " and " count[p] - 5 " more" : ""
+                print "mgitlog: " (all && problems == 1 ? "" : "skipped " names[p] more ": ") p
+            }
+        }' >&"$problems_to"
+}
+
+#===============================================================================
+# Main
+#===============================================================================
+
+pids=()       # running git logs
+results=()    # files with what they printed
+failed=()     # numbers of the repositories with a problem
+problems_to=2 # where to report them
+
+finish_repo() {
+    if wait "${pids[$1]}"; then results+=("$tmp/$1"); else failed+=("$1"); fi
+    [[ $mode == log ]] && print_log "$1"
+}
+
+main() {
+    local i total=${#repo_paths[@]} parallel status=0
+    parallel=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || parallel=4
+
+    # Before a new git log starts, wait for the one that started $parallel earlier
+    for ((i = 0; i < total + parallel; i++)); do
+        ((i >= parallel)) && finish_repo $((i - parallel))
+        if ((i < total)); then
+            read_repo "$i" >"$tmp/$i" 2>"$tmp/$i.err" &
+            pids[i]=$!
+        fi
+    done
+
+    if ((${#results[@]})); then
+        case $mode in
+            timeline) sorted_commits | show_timeline ;;
+            json) sorted_commits | show_json ;;
+            summary) show_summary ;;
+            stale) show_stale ;;
+        esac || status=$?
+    fi
+    if ((${#failed[@]})); then
+        report_failures
+        status=1
+    fi
+    exit "$status"
+}
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+pager=""
+if [[ -t 1 ]]; then
+    # In a terminal, look like git log: colours, branch names and a pager
+    export GIT_PAGER_IN_USE=true LESS="${LESS-FRX}" LV="${LV--c}"
+    pager=$(git config pager.log)
+    case $pager in
+        "" | true | yes | on | 1) pager=$(git var GIT_PAGER) ;;
+        false | no | off | 0) pager="" ;;
+        *) pager=${GIT_PAGER-$pager} ;;
+    esac
 fi
 
-# Activity overview: one aggregated line per repo, most-recently-active first.
-if [[ "$summary_mode" == true ]]; then
-    for root_dir in "${root_dirs[@]}"; do
-        while IFS= read -r repo; do
-            summarize_repo "$repo" "$git_args_string"
-        done < <(find_git_repos "$root_dir")
-    done | sort -z -t "$US" -k1,1 -nr | render_summary
-    exit 0
-fi
+# Everything runs in a process group of its own. This way, all git logs can be
+# stopped together when the user presses Ctrl-C or leaves the pager early.
+stop() { kill -TERM "-$group" 2>/dev/null; }
 
-# Stale detection: list repos whose last commit is older than the threshold.
-if [[ "$stale_mode" == true ]]; then
-    stale_seconds=$(parse_duration "$stale_threshold") || {
-        echo "Error: invalid --mstale duration: '$stale_threshold' (try 30d, 2w, 6m, 1y)" >&2
-        exit 1
-    }
-    cutoff=$(( $(date +%s) - stale_seconds ))
-    for root_dir in "${root_dirs[@]}"; do
-        while IFS= read -r repo; do
-            check_stale_repo "$repo" "$git_args_string" "$cutoff"
-        done < <(find_git_repos "$root_dir")
-    done | sort -z -t "$US" -k1,1 -n | render_stale
-    exit 0
+status=0
+if [[ -z $pager || $pager == cat ]]; then
+    set -m
+    (main) </dev/null &
+    group=$!
+    set +m
+    trap 'stop; exit 130' INT TERM
+    wait "$group" 2>/dev/null || status=$?
+    stop
+else
+    [[ -t 2 ]] && problems_to=1 # show problems in the pager too
+    mkfifo "$tmp/output"
+    set -m
+    (main) </dev/null >"$tmp/output" &
+    group=$!
+    set +m
+    trap 'stop; exit 130' INT TERM
+    sh -c "$pager" <"$tmp/output"
+    stop
+    wait "$group" 2>/dev/null || status=$?
+    ((status > 128)) && status=0 # stopped, because the user left the pager
 fi
-
-# Timeline / JSON path: collect commits from every repo into one
-# time-sorted stream, then render. This bypasses per-repo headers and hooks.
-if [[ "$timeline_mode" == true ]]; then
-    if [[ "$json_mode" == true ]]; then
-        collect_all_records | render_json
-    else
-        collect_all_records | render_timeline
-    fi
-    exit 0
-fi
-
-# Process repositories in parallel or sequentially
-for root_dir in "${root_dirs[@]}"; do
-    if [ "$parallel_processes" -gt 0 ]; then
-        # Pass values as positional args ($1..$3), never interpolated into the
-        # command string, so paths/args with spaces or shell metacharacters are safe.
-        # shellcheck disable=SC2016  # single quotes are intentional: values come via positional args
-        find_git_repos "$root_dir" | xargs -P "$parallel_processes" -I {} \
-            bash -c 'process_repository "$1" "$2" "$3"' _ {} "$show_header" "$git_args_string" || true
-    else
-        while IFS= read -r repo; do
-            process_repository "$repo" "$show_header" "$git_args_string"
-        done < <(find_git_repos "$root_dir")
-    fi
-done
+exit "$status"
