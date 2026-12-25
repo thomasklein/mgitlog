@@ -172,13 +172,14 @@ feat: web" ]
     run mgitlog --help
     [ "$status" -eq 0 ]
     [[ $output == "Usage: mgitlog "* ]] || false
+    [ -z "$(grep -E '.{81}' <<<"$output")" ] # fits into every terminal
     run mgitlog --version
     [ "$status" -eq 0 ]
     # the newest entry in the changelog is about this version
     [ "$(grep -m 1 '^## ' "$BATS_TEST_DIRNAME/../CHANGELOG.md" | cut -d ' ' -f 2)" = "$output" ]
 }
 
-@test "all examples in the README, in the skill and in --help work" {
+@test "all examples in the README and in --help work" {
     commit api "feat: api"
     commit clients/museum "fix: ticket prices" 2020-04-02
     git config --global mgitlog.root "$HOME/projects"
@@ -193,9 +194,9 @@ feat: web" ]
         [ "$status" -eq 0 ]
         [[ -z $stderr || $stderr == "mgitlog: "*", searched 2 repositories below $HOME/projects (3 folder levels)" ]] || false
         count=$((count + 1))
-    done < <({ cat "$BATS_TEST_DIRNAME/../README.md" "$BATS_TEST_DIRNAME/../skills/mgitlog/SKILL.md"; mgitlog --help; } |
-        grep -oE '`mgitlog [^`]+`|^ *mgitlog -.*' | tr -d '`' | sort -u)
-    [ "$count" -ge 18 ]
+    done < <({ cat "$BATS_TEST_DIRNAME/../README.md"; mgitlog --help; } |
+        grep -oE '`mgitlog [^`]+`|^ *mgitlog -.*' | sed -E 's/`//g; s/^ +//; s/ {2,}.*//' | sort -u)
+    [ "$count" -ge 15 ]
 }
 
 @test "leaves no temporary files behind, also when the reader stops early" {

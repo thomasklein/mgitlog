@@ -9,7 +9,7 @@ Everything is in `mgitlog.sh`. It has to work with the old Bash 3.2 and the BSD 
 
 ```bash
 brew install bats-core shellcheck   # or: sudo apt install bats shellcheck
-shellcheck mgitlog.sh
+shellcheck mgitlog.sh install.sh
 bats test
 ```
 

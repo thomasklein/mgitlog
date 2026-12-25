@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck mgitlog.sh test/helper.bash
+      - run: shellcheck mgitlog.sh install.sh test/helper.bash
 
   linux:
     name: Test on Linux

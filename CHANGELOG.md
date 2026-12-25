@@ -28,7 +28,8 @@ mgitlog is now about one question: what happened in all my projects?
 - `--agents` shows only what AI agents made or helped with, such as Claude, Codex, Cursor or Copilot. With
   `git config --global --add mgitlog.agent NAME` you can add more.
 - The list shows co-authors: `(Jane Smith + Claude Opus 5.6)`. `--json` has them in `co_authors`.
-- A skill for AI agents: `npx skills add thomasklein/mgitlog`.
+- `--help` tells AI agents everything they need, so there is nothing to set up for them.
+- A script that installs and updates mgitlog with one command, without `sudo`.
 - The list, `--summary`, `--stale` and `--json` look at all local branches and worktrees, not only at the current branch.
   Name a branch or a range to see less, for example `HEAD`.
 - `--not --remotes` shows what is not pushed yet, also from worktrees without a branch.

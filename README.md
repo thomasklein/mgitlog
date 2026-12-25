@@ -16,9 +16,7 @@
 ## Install
 
 ```bash
-git clone https://github.com/thomasklein/mgitlog ~/.mgitlog
-sudo mkdir -p /usr/local/bin
-sudo ln -s ~/.mgitlog/mgitlog.sh /usr/local/bin/mgitlog
+curl -fsSL https://raw.githubusercontent.com/thomasklein/mgitlog/main/install.sh | bash
 ```
 
 Then tell it where your projects are:
@@ -27,7 +25,8 @@ Then tell it where your projects are:
 git config --global mgitlog.root ~/projects
 ```
 
-You need Git 2.31 or newer, on macOS, Linux or WSL. To update, run `git -C ~/.mgitlog pull`.
+You need Git 2.31 or newer, on macOS, Linux or WSL. The [install script](install.sh) puts one file into `~/.local/bin`,
+without `sudo`. Run it again to update. To remove mgitlog, delete `~/.local/bin/mgitlog`.
 
 ## What do you want to know?
 
@@ -119,16 +118,15 @@ mgitlog --json --mine --since="1 month ago" | jq -r '.[].commit_date[:10]' | sor
 
 ## For AI agents
 
-Your agent can use mgitlog too. This skill teaches it how, in Claude Code, Codex, Cursor and many others:
+There is nothing to set up: `mgitlog --help` tells an agent everything it needs. So just ask, for example:
 
-```bash
-npx skills add thomasklein/mgitlog
+> What did I do this week? Use mgitlog.
+
+If your agent should think of it on its own, add a line to your `CLAUDE.md` or `AGENTS.md`:
+
+```text
+For questions about what happened in my projects, use mgitlog. Read `mgitlog --help` first.
 ```
-
-Then just ask: "What did I do this week?", "What did the agents do last night?" or "Write my standup notes."
-
-The skill is only [one short file](skills/mgitlog/SKILL.md). It prefers the list to JSON, because the same commits are
-4 to 11 times longer as JSON.
 
 ## Options
 
