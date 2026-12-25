@@ -5,25 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: ShellCheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
-      - name: Lint
-        run: shellcheck mgitlog.sh
+      - uses: actions/checkout@v7
+      - run: shellcheck mgitlog.sh test/helper.bash
 
   test:
-    name: Bats
-    runs-on: ubuntu-latest
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS has the old Bash 3.2 and BSD tools, Linux a new Bash, GNU tools and mawk
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Install bats, jq and fd
-        # jq powers --mjson; fd-find exercises the fast discovery path
-        # (the suite also covers the find fallback explicitly).
-        run: sudo apt-get update && sudo apt-get install -y bats jq fd-find
-      - name: Run tests
-        run: bats test/
+      - uses: actions/checkout@v7
+      # git, jq, Python and Node.js are already there
+      - run: bash --version | head -n 1 && git --version
+      - run: npx --yes bats@1 test
