@@ -391,6 +391,7 @@ find_my_authors() {
     case " $(git config grep.patternType) ${git_args[*]-} " in
         " fixed "* | *" -F "* | *" --fixed-strings "*) fixed=true ;;
     esac
+    # shellcheck disable=SC2016 # $1 and $me belong to the sh below
     while IFS= read -r who; do # <jane@example.com> or Jane Doe <
         [[ $who == "<"* ]] && ((++addresses > 1)) && several_users=true
         if ! $fixed; then
