@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.1.0 - 2026-12-25
+
+### Added
+
+- `--magents` shows only what AI agents made or helped with, such as Claude, Codex, Cursor or Copilot. It works with
+  `--mtimeline`, `--mjson` and `--msummary`. `git config --global --add mgitlog.agent NAME` adds more agents.
+- `--mtimeline` shows co-authors: `(Jane Smith + Claude Opus 5.6)`. `--mjson` has them in `co_authors`.
+- A skill for AI agents: `npx skills add thomasklein/mgitlog`.
+- A message if there are no matching commits, so that you know the search worked. If a script or an AI agent runs
+  `--mtimeline`, a note on stderr also says how many commits and repositories there are, and in which folder.
+
+### Changed
+
+- `--mine` finds your commits under all names and email addresses that you use in any of the repositories, and shows
+  which address it was. Before, it only looked for the address that was set in each repository, and skipped all
+  repositories without one.
+
+### Fixed
+
+- In a terminal on macOS, mgitlog didn't end by itself. `less` waited forever at the end of the list.
+- Homebrew's Bash sometimes crashed if no language was set, for example in cron jobs.
+- `--mine` finds your commits if a `.mailmap` gives you another address, and with `grep.patternType=fixed`.
+- `--msummary` left out repositories if the name of an author wasn't stored as UTF-8.
+- `--stat` uses the whole width of the terminal.
+- If you search several folders with the same name, such as `work/projects` and `private/projects`, you can tell their
+  repositories apart. If one of the folders is missing, you still see the others.
+- Options with a space before their value, such as `--diff-filter A main`, could show all branches instead of `main`.
+- `--branches --remotes` left out worktrees without a branch.
+- `--output` could write a file into every repository. It is refused now. `-L` and `-g` only work in the normal log.
+- If you close the terminal window, all running `git log` commands are stopped.
+
 ## 2.0.0 - 2026-12-25
 
 mgitlog is now about one question: what happened in all my projects?

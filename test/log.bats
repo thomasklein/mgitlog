@@ -24,8 +24,6 @@ feat: web" ]
     commit web "docs: web"
     run mgitlog --grep=feat
     [[ $output == *"api ["* && $output != *"web ["* ]] || false
-    run mgitlog --mheader --grep=feat
-    [[ $output == *"api ["* && $output != *"web ["* ]] || false
     run mgitlog --mheader always --grep=feat
     [[ $output == *"api ["* && $output == *"web ["* ]] || false
     run mgitlog --mheader=never --format=%s --grep=feat
@@ -53,7 +51,7 @@ feat: web" ]
 
 @test "the order of the options doesn't matter" {
     commit api "feat: api" 2026-01-02
-    run mgitlog --since=2026-01-01 --mtimeline --mroot . --author Jane
+    run --separate-stderr mgitlog --since=2026-01-01 --mtimeline --mroot . --author Jane
     [ "$status" -eq 0 ]
     [[ $output == "2026-01-02 "*"  api  "*"  feat: api  (Jane)" ]] || false
 }
@@ -81,7 +79,7 @@ feat: web" ]
     for mode in --oneline --mtimeline --mjson --msummary; do
         run --separate-stderr mgitlog "$mode"
         [ "$status" -eq 0 ]
-        [ -z "$stderr" ]
+        [[ -z $stderr || $stderr == "mgitlog: 1 commit in 2 repositories "* ]] || false
         [[ $output == *api* ]] || false
     done
 }
@@ -118,9 +116,45 @@ feat: web" ]
     run mgitlog --mscandepth deep
     [ "$status" -eq 1 ]
     [[ $output == *"needs a number, not 'deep'" ]] || false
+    run mgitlog --mtimeline -n
+    [ "$output" = "mgitlog: -n needs a number, not ''" ]
+    run mgitlog --mheader=foo
+    [ "$status" -eq 1 ]
+    [ "$output" = "mgitlog: --mheader needs auto, always or never" ]
     run mgitlog --mparallelize 4
     [ "$status" -eq 1 ]
     [[ $output == *"always read in parallel now" ]] || false
+}
+
+@test "says so when there are no matching commits" {
+    commit api "feat: api"
+    for mode in --oneline --mtimeline; do
+        run --separate-stderr mgitlog "$mode" --author=nobody
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+        [ "$stderr" = "mgitlog: no matching commits in 1 repository below $PWD (3 folder levels searched)" ]
+    done
+}
+
+@test "the timeline says what was searched, but not in the list itself" {
+    commit api "feat: api"
+    commit web "feat: web"
+    commit web "docs: web"
+    run --separate-stderr mgitlog --mroot . --mscandepth 1 --mtimeline
+    [ "${#lines[@]}" -eq 3 ]
+    [ "$stderr" = "mgitlog: 3 commits in 2 repositories below $PWD (1 folder level searched)" ]
+    run --separate-stderr mgitlog --mjson
+    [ -z "$stderr" ]
+}
+
+@test "never writes into the repositories" {
+    commit api "feat: api"
+    for option in "--output=file" "--output file"; do
+        run mgitlog --oneline $option
+        [ "$status" -eq 1 ]
+        [[ $output == "mgitlog: --output"*" would write into every repository, use > FILE instead" ]] || false
+    done
+    [ ! -e api/file ]
 }
 
 @test "--help and --version" {
@@ -146,7 +180,7 @@ feat: web" ]
         run --separate-stderr bash -c "$example"
         echo "$example"
         [ "$status" -eq 0 ]
-        [ -z "$stderr" ]
+        [[ -z $stderr || $stderr == "mgitlog: "*" in 2 repositories below $HOME/projects (3 folder levels searched)" ]] || false
         count=$((count + 1))
     done < <({ cat "$BATS_TEST_DIRNAME/../README.md"; mgitlog --help; } |
         grep -oE '`mgitlog -[^`]+`|^ *mgitlog -.*' | tr -d '`' | sort -u)

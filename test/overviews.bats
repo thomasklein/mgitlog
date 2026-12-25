@@ -13,7 +13,7 @@ Line two."
     [ "$status" -eq 0 ]
     [ "$(jq -r '.[].subject' <<<"$output")" = "feat: new
 feat: old" ]
-    [ "$(jq -c '.[1] | del(.hash)' <<<"$output")" = '{"repo":"client/api","path":"'"$PWD"'/client/api","author":{"name":"Jane","email":"jane@example.com"},"author_date":"2026-01-01T10:00:00Z","commit_date":"2026-01-01T10:00:00Z","timestamp":1767261600,"subject":"feat: old","body":"Line one.\nLine two."}' ]
+    [ "$(jq -c '.[1] | del(.hash)' <<<"$output")" = '{"repo":"client/api","path":"'"$PWD"'/client/api","author":{"name":"Jane","email":"jane@example.com"},"co_authors":[],"author_date":"2026-01-01T10:00:00Z","commit_date":"2026-01-01T10:00:00Z","timestamp":1767261600,"subject":"feat: old","body":"Line one.\nLine two."}' ]
     [ "$(jq -r '.[1].hash' <<<"$output")" = "$(git -C client/api rev-parse HEAD)" ]
 }
 
@@ -53,7 +53,7 @@ feat: old" ]
     commit api "in src" 2026-01-01
     commit api "not in src" 2026-01-02
     commit web "not in src either" 2026-01-03
-    run mgitlog --mtimeline -- src
+    run --separate-stderr mgitlog --mtimeline -- src
     [ "${#lines[@]}" -eq 1 ]
     [[ $output == *"  in src  "* ]] || false
     run mgitlog --mjson --stat -- src
@@ -78,6 +78,18 @@ web 0" ]
     [[ ${lines[1]} == "web         6  "*" ago "*" Max, Doe, Jo, Tom +2" ]] || false
     [[ ${lines[2]} == "api         1  "*" years ago"*"  Jane" ]] || false
     [[ ${lines[3]} =~ ^"new         0  -"\ +"-"$ ]] || false
+}
+
+@test "summary: works with old author names that are not UTF-8" {
+    commit web "1"
+    commit docs "1" 2025-01-01
+    git init -q legacy
+    printf 'commit refs/heads/main\ncommitter J\366rg <j@example.com> 1767225600 +0000\ndata 1\n1' |
+        git -C legacy fast-import --quiet
+    export LC_ALL=en_US.UTF-8
+    run --separate-stderr mgitlog --msummary
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 4 ]
 }
 
 @test "summary: a repository with worktrees is one line, and no commit counts twice" {

@@ -53,6 +53,11 @@ names() {
     commit private/api "feat: 2"
     names --mroot work --mroot private
     [ "$output" = "private/api work/api" ]
+    commit old/work/api "feat: 3"
+    names --mroot work --mroot old/work
+    [ "$output" = "old/work/api work/api" ]
+    names --mroot . --mroot work --mexclude old
+    [ "$output" = "projects/private/api projects/work/api" ]
 }
 
 @test "a repository that is found twice is only listed once" {
@@ -72,7 +77,7 @@ names() {
     commit "Käse" "feat: 4"
     run --separate-stderr mgitlog --mtimeline
     [ "$status" -eq 0 ]
-    [ -z "$stderr" ]
+    [[ $stderr == "mgitlog: 4 commits in 4 repositories "* ]] || false
     [[ $output == *"  tom's repo      "* ]] || false
     [[ $output == *'  say "hi" $HOME  '* ]] || false
     [[ $output == *"  100%n           "* ]] || false
@@ -108,6 +113,14 @@ names() {
     [[ $output == *"feat: api"*"feat: web"* ]] || false
 }
 
+@test "a folder that is missing is a problem, but the others are still shown" {
+    commit work/api "feat: api"
+    run --separate-stderr mgitlog --mroot "$HOME/usb-disk" --mroot work --mjson
+    [ "$status" -eq 1 ]
+    [ "$stderr" = "mgitlog: can't open the folder $HOME/usb-disk" ]
+    [ "$(jq -r '.[].repo' <<<"$output")" = "api" ]
+}
+
 @test "says so when a folder is missing or has no repositories" {
     run mgitlog --mroot nowhere
     [ "$status" -eq 1 ]
@@ -115,5 +128,5 @@ names() {
     mkdir empty
     run mgitlog --mroot empty --mjson
     [ "$status" -eq 1 ]
-    [ "$output" = "mgitlog: no Git repositories found in empty (3 folder levels searched)" ]
+    [ "$output" = "mgitlog: no Git repositories below $PWD/empty (3 folder levels searched)" ]
 }

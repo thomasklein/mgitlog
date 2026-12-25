@@ -12,7 +12,7 @@ messages() {
     commit api "feat: oldest" "2026-01-01T10:00:00Z"
     commit website "feat: middle" "2026-03-01T11:30:00+02:00"
     commit api "feat: newest" "2026-06-01T10:00:00Z"
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 3 ]
     [[ ${lines[0]} =~ ^"2026-06-01 10:00  api      "[0-9a-f]{7,}"  feat: newest  (Jane)"$ ]] || false
@@ -22,7 +22,7 @@ messages() {
 
 @test "commits from the same second stay in order" {
     for i in 1 2 3 4 5; do commit api "$i" "2026-01-01T10:00:00Z"; done
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [ "$(messages | tr -d '\n')" = "54321" ]
 }
 
@@ -33,15 +33,15 @@ messages() {
     commit app-topic "in a worktree" 2026-01-02
     git -C app worktree add -q --detach .claude/worktrees/agent
     commit app/.claude/worktrees/agent "in a worktree without a branch" 2026-01-03
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [ "$(messages)" = "in a worktree without a branch
 in a worktree
 on main" ]
     [ "$(grep -c '  app  ' <<<"$output")" -eq 3 ]
     # with a revision, only that one
-    run mgitlog --mtimeline HEAD
+    run --separate-stderr mgitlog --mtimeline HEAD
     [ "$(messages)" = "on main" ]
-    run mgitlog --mtimeline main..topic
+    run --separate-stderr mgitlog --mtimeline main..topic
     [ "$(messages)" = "in a worktree" ]
 }
 
@@ -52,17 +52,22 @@ on main" ]
     git -C api add -A
     commit api "about main too" 2026-01-02
     git -C api switch -q main
-    run mgitlog --mtimeline --grep main
+    run --separate-stderr mgitlog --mtimeline --grep main
     [ "${#lines[@]}" -eq 2 ]
-    run mgitlog --mtimeline -S main
+    run --separate-stderr mgitlog --mtimeline -S main
     [ "$(messages)" = "about main too" ]
+    # and a branch is still found next to one
+    run --separate-stderr mgitlog --mtimeline --date-order --encoding UTF-8 main
+    [ "$(messages)" = "about main" ]
+    run --separate-stderr mgitlog --mtimeline --glob "refs/heads/m*"
+    [ "$(messages)" = "about main" ]
 }
 
 @test "finds a worktree without its main repository" {
     commit ../elsewhere/app "on main" 2026-01-01
     git -C ../elsewhere/app worktree add -q -b topic "$PWD/app-topic"
     commit app-topic "in a worktree" 2026-01-02
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [ "$(messages)" = "in a worktree
 on main" ]
 }
@@ -71,7 +76,7 @@ on main" ]
     commit app "feat: app" 2026-01-01
     git clone -q app app-copy
     commit app-copy "feat: copy" 2026-01-02
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [ "${#lines[@]}" -eq 2 ]
     [[ ${lines[0]} == *"  app-copy  "*"feat: copy"* ]] || false
     [[ ${lines[1]} == *"  app       "*"feat: app"* ]] || false
@@ -81,12 +86,12 @@ on main" ]
     for i in 1 3 5; do commit api "$i" "2026-01-0$i"; done
     for i in 2 4 6; do commit web "$i" "2026-01-0$i"; done
     for option in "-n 2" "-n2" "-2" "--max-count=2" "--max-count 2"; do
-        run mgitlog --mtimeline $option
+        run --separate-stderr mgitlog --mtimeline $option
         [ "$(messages | tr -d '\n')" = "65" ]
     done
-    run mgitlog --mtimeline --reverse
+    run --separate-stderr mgitlog --mtimeline --reverse
     [ "$(messages | tr -d '\n')" = "123456" ]
-    run mgitlog --mtimeline --reverse -n 2
+    run --separate-stderr mgitlog --mtimeline --reverse -n 2
     [ "$(messages | tr -d '\n')" = "56" ]
 }
 
@@ -100,15 +105,18 @@ on main" ]
     git -C api worktree add -q --detach ../agent
     commit agent "in a worktree without a branch" 2026-01-02
     commit web "never pushed" 2026-01-03
-    run mgitlog --mtimeline --not --remotes
+    run --separate-stderr mgitlog --mtimeline --not --remotes
     [ "$(messages)" = "never pushed
 in a worktree without a branch
 not pushed" ]
-    run mgitlog --mtimeline --branches --not --remotes
-    [ "$(messages)" = "never pushed
+    # --remotes adds the branches of the server
+    run --separate-stderr mgitlog --mtimeline --branches --remotes
+    [ "$(messages)" = "pushed
+never pushed
+in a worktree without a branch
 not pushed" ]
     # the same for everything that is not merged
-    run mgitlog --mtimeline ^main
+    run --separate-stderr mgitlog --mtimeline ^main
     [ "$(messages)" = "in a worktree without a branch" ]
 }
 
@@ -118,25 +126,29 @@ Second line."
     echo hello >api/hello.txt
     git -C api add -A
     commit api "feat: hello" 2026-01-02
-    run mgitlog --mtimeline --oneline
+    run --separate-stderr mgitlog --mtimeline --oneline
     [ "${#lines[@]}" -eq 2 ]
-    run mgitlog --mtimeline --format="%an: %s"
+    run --separate-stderr mgitlog --mtimeline --format="%an: %s"
     [ "${lines[0]}" = "2026-01-02 00:00  api  Jane: feat: hello" ]
-    run mgitlog --mtimeline --pretty=medium
+    run --separate-stderr mgitlog --mtimeline --pretty=medium
     [[ $output == *"    feat: api"*"    First line."*"    Second line."* ]] || false
-    run mgitlog --mtimeline --stat
+    run --separate-stderr mgitlog --mtimeline --stat
     [[ $output == *"feat: hello"*" hello.txt | 1 +"*"feat: api"* ]] || false
-    run mgitlog --mtimeline --name-only
+    run --separate-stderr mgitlog --mtimeline --stat -p
+    [[ ${lines[0]} == *"  feat: hello  (Jane)" ]] || false
+    run --separate-stderr mgitlog --mtimeline --name-only
     [[ $output == *"feat: hello"*"hello.txt"*"feat: api"* ]] || false
-    run mgitlog --mtimeline -p --date=short
+    run --separate-stderr mgitlog --mtimeline -p --date=short
     [[ $output == "2026-01-02  api  "*"+hello"*"feat: api"* ]] || false
 }
 
 @test "says which formats don't work" {
     commit api "feat: api"
-    run mgitlog --mtimeline --graph
-    [ "$status" -eq 1 ]
-    [ "$output" = "mgitlog: --graph only works without --mtimeline" ]
+    for option in --graph -g -L1,2:hello.txt; do
+        run mgitlog --mtimeline "$option"
+        [ "$status" -eq 1 ]
+        [ "$output" = "mgitlog: $option only works without --mtimeline" ]
+    done
     run mgitlog --mtimeline --pretty=fuller
     [ "$status" -eq 1 ]
     [[ $output == "mgitlog: --pretty=fuller doesn't work with --mtimeline, use "* ]] || false
@@ -152,14 +164,13 @@ Second line."
     [ "$SECONDS" -lt 5 ] # it once took 17
 }
 
+in_terminal() {
+    TERM=xterm-256color python3 "$BATS_TEST_DIRNAME/terminal.py" "$BATS_TEST_DIRNAME/../mgitlog.sh" "$@"
+}
+
 @test "in a terminal: colours, branch names and the pager of git" {
-    command -v python3 >/dev/null || skip "needs python3"
     commit api "feat: api"
     git config --global core.pager "sed 's/^/pager: /'"
-    in_terminal() {
-        python3 "$BATS_TEST_DIRNAME/terminal.py" "$BATS_TEST_DIRNAME/../mgitlog.sh" "$@"
-    }
-    export TERM=xterm-256color
     run in_terminal --oneline
     [[ $output == *"pager: "*$'\e['*"main"*"feat: api"* ]] || false
     run in_terminal --mtimeline
@@ -168,40 +179,29 @@ Second line."
     run in_terminal --mtimeline
     [[ $output == 2*$'\e['*"feat: api"* && $output != *pager* ]] || false
     # and nothing of that in a pipe
-    run mgitlog --mtimeline
+    run --separate-stderr mgitlog --mtimeline
     [[ $output != *pager* && $output != *$'\e['* ]] || false
 }
 
-#--- --mine --------------------------------------------------------------------
-
-@test "mine: uses the email address of each repository" {
-    commit work "as jane"
-    git -C work config user.email "123+jane@users.example.com"
-    commit work "as 123+jane"
-    commit work "by tom" now --author="Tom <tom@example.com>"
-    commit work "by mary-jane" now --author="Mary <mary-jane@example.com>"
-    commit private "as jane too"
-    commit private "by 123+jane" now --author="Other <123+jane@users.example.com>"
-    for option in --no-merges -E -P -F; do
-        run mgitlog --mtimeline --mine --format=%s "$option"
-        [ "$(sed -E 's/^.{16}  [^ ]+ +//' <<<"$output" | sort)" = "as 123+jane
-as jane
-as jane too" ]
+@test "in a terminal: ends without a key if the list is short, like git log" {
+    command -v less >/dev/null || skip "needs less"
+    commit api "feat: api"
+    for mode in --oneline --mtimeline --msummary; do
+        run in_terminal "$mode"
+        [ "$status" -eq 0 ] # it once waited forever on macOS
+        [[ $output == *api* && $output != *"Waiting for data"* ]] || false
     done
-    run mgitlog --mine --mheader never --format=%s
-    [[ $output == *"as jane"* && $output != *"by "* ]] || false
 }
 
-@test "mine: doesn't repeat your own name in the timeline" {
-    commit api "feat: api"
-    run mgitlog --mtimeline --mine
-    [[ $output == *"  feat: api" ]] || false
-}
-
-@test "mine: explains what to do without an email address" {
-    commit api "feat: api"
-    git config --global --unset user.email
-    run mgitlog --mine
-    [ "$status" -eq 1 ]
-    [[ $output == "mgitlog: --mine needs your email address, set it with: git config"* ]] || false
+@test "in a terminal: --stat uses the whole width" {
+    folder=packages/customer-portal/src/components/checkout/payment-methods/credit-card
+    git init -q web
+    mkdir -p "web/$folder"
+    echo hello >"web/$folder/messages.ts"
+    git -C web add -A
+    commit web "feat: messages"
+    for mode in --oneline --mtimeline; do
+        run in_terminal "$mode" --stat
+        [[ $output == *"$folder/messages.ts"* ]] || false
+    done
 }
