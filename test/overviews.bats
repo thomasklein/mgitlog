@@ -1,15 +1,15 @@
 #!/usr/bin/env bats
-# --mjson, --msummary and --mstale
+# --json, --summary and --stale
 
 load helper
 
-#--- --mjson -------------------------------------------------------------------
+#--- --json -------------------------------------------------------------------
 
 @test "json: has all commits with their details, newest first" {
     commit client/api "feat: old" "2026-01-01T10:00:00Z" -m "Line one.
 Line two."
     commit web "feat: new" "2026-06-01T12:00:00+02:00"
-    run --separate-stderr mgitlog --mjson
+    run --separate-stderr mgitlog --json
     [ "$status" -eq 0 ]
     [ "$(jq -r '.[].subject' <<<"$output")" = "feat: new
 feat: old" ]
@@ -20,7 +20,7 @@ feat: old" ]
 @test "json: is valid with every kind of commit message" {
     commit api 'fix: "quotes", \n, tabs	and ünï¢ödé 🎉' now -m 'C:\path' -m '{"a": 1}'
     printf 'Latin-1: M\374ller' | git -C api commit -q --allow-empty -F -
-    run --separate-stderr mgitlog --mjson
+    run --separate-stderr mgitlog --json
     [ "$status" -eq 0 ]
     [ "$(jq length <<<"$output")" -eq 2 ]
     [ "$(jq -r '.[1].subject' <<<"$output")" = 'fix: "quotes", \n, tabs	and ünï¢ödé 🎉' ]
@@ -31,7 +31,7 @@ feat: old" ]
 
 @test "json: is an empty list without matching commits" {
     commit api "feat: api"
-    run --separate-stderr mgitlog --mjson --author=nobody
+    run --separate-stderr mgitlog --json --author=nobody
     [ "$status" -eq 0 ]
     [ "$output" = "[]" ]
 }
@@ -40,9 +40,9 @@ feat: old" ]
     commit api "feat: api"
     mkdir bin
     for tool in bash git cat env; do ln -s "$(command -v $tool)" "bin/$tool"; done
-    PATH="$PWD/bin" run mgitlog --mjson
+    PATH="$PWD/bin" run mgitlog --json
     [ "$status" -eq 1 ]
-    [ "$output" = "mgitlog: --mjson needs jq, see https://jqlang.org" ]
+    [ "$output" = "mgitlog: --json needs jq, see https://jqlang.org" ]
 }
 
 @test "a path limits every overview" {
@@ -53,26 +53,26 @@ feat: old" ]
     commit api "in src" 2026-01-01
     commit api "not in src" 2026-01-02
     commit web "not in src either" 2026-01-03
-    run --separate-stderr mgitlog --mtimeline -- src
+    run --separate-stderr mgitlog -- src
     [ "${#lines[@]}" -eq 1 ]
     [[ $output == *"  in src  "* ]] || false
-    run mgitlog --mjson --stat -- src
+    run mgitlog --json --stat -- src
     [ "$(jq -r '.[].subject' <<<"$output")" = "in src" ]
     [ "$(jq -r '.[].body' <<<"$output")" = "" ]
-    run mgitlog --msummary --stat -- src
+    run mgitlog --summary --stat -- src
     [ "$(awk '{ print $1, $2 }' <<<"$output")" = "REPO COMMITS
 api 1
 web 0" ]
 }
 
-#--- --msummary ----------------------------------------------------------------
+#--- --summary ----------------------------------------------------------------
 
 @test "summary: commits, last activity and authors, most recent first" {
     commit api "1" "2001-01-01"
     commit web "1"
     for name in Tom Ann Tom "Doe, Jo" Max; do commit web "$name" now --author="$name <x@example.com>"; done
     git init -q new
-    run --separate-stderr mgitlog --msummary
+    run --separate-stderr mgitlog --summary
     [ "$status" -eq 0 ]
     [[ ${lines[0]} == "REPO  COMMITS  LAST ACTIVITY  AUTHORS" ]] || false
     [[ ${lines[1]} == "web         6  "*" ago "*" Max, Doe, Jo, Tom +2" ]] || false
@@ -87,7 +87,7 @@ web 0" ]
     printf 'commit refs/heads/main\ncommitter J\366rg <j@example.com> 1767225600 +0000\ndata 1\n1' |
         git -C legacy fast-import --quiet
     export LC_ALL=en_US.UTF-8
-    run --separate-stderr mgitlog --msummary
+    run --separate-stderr mgitlog --summary
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 4 ]
 }
@@ -96,19 +96,19 @@ web 0" ]
     commit app "1"
     git -C app worktree add -q -b topic ../app-topic
     commit app-topic "2"
-    run mgitlog --msummary
+    run mgitlog --summary
     [ "${#lines[@]}" -eq 2 ]
     [[ ${lines[1]} == "app         2  "* ]] || false
 }
 
-#--- --mstale ------------------------------------------------------------------
+#--- --stale ------------------------------------------------------------------
 
 @test "stale: lists old and empty repositories, oldest first" {
     commit fresh "1"
     commit old "1" "2020-05-01"
     commit older "1" "2010-05-01"
     git init -q empty
-    run --separate-stderr mgitlog --mstale 30d
+    run --separate-stderr mgitlog --stale 30d
     [ "$status" -eq 0 ]
     [[ ${lines[0]} == "REPO   LAST COMMIT"*"  DATE" ]] || false
     [[ ${lines[1]} == "empty  no commits "*"  -" ]] || false
@@ -120,7 +120,7 @@ web 0" ]
 @test "stale: tells repositories without commits from those without matching ones" {
     commit api "1" now --author="Tom <tom@example.com>"
     git init -q new
-    run mgitlog --mstale 30d --mine
+    run mgitlog --stale 30d --mine
     [[ ${lines[1]} == "api   no matching commits  -" ]] || false
     [[ ${lines[2]} == "new   no commits           -" ]] || false
 }
@@ -132,23 +132,23 @@ web 0" ]
     commit api "2"
     git -C api switch -q main
     git -C api-copy fetch -q
-    run mgitlog --mstale 30d
+    run mgitlog --stale 30d
     [ "$output" = "No stale repositories." ]
-    run mgitlog --mstale 30d HEAD
+    run mgitlog --stale 30d HEAD
     [ "${#lines[@]}" -eq 3 ]
 }
 
 @test "stale: understands days, weeks, months and years" {
     commit api "1" "$(($(date +%s) - 45 * 86400)) +0000"
     for duration in 44 44d 6w 1m 08; do
-        run mgitlog --mstale "$duration"
+        run mgitlog --stale "$duration"
         [ "${#lines[@]}" -eq 2 ]
     done
     for duration in 46 46d 7w 2m 1y; do
-        run mgitlog --mstale "$duration"
+        run mgitlog --stale "$duration"
         [ "$output" = "No stale repositories." ]
     done
-    run mgitlog --mstale soon
+    run mgitlog --stale soon
     [ "$status" -eq 1 ]
     [[ $output == *"needs a duration such as 30d, 2w, 6m or 1y, not 'soon'" ]] || false
 }

@@ -16,16 +16,19 @@ jobs:
       - uses: actions/checkout@v7
       - run: shellcheck mgitlog.sh test/helper.bash
 
-  test:
-    name: Test on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS has the old Bash 3.2 and BSD tools, Linux a new Bash, GNU tools and mawk
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+  linux:
+    name: Test on Linux
+    runs-on: ubuntu-latest
+    steps: &test
       - uses: actions/checkout@v7
       # git, jq, Python and Node.js are already there
       - run: bash --version | head -n 1 && git --version
       - run: npx --yes bats@1 test
+
+  # macOS has the old Bash 3.2 and other tools. Sometimes, GitHub has no free Mac for
+  # hours. So this only runs in pull requests, and never turns the badge of main red.
+  mac:
+    name: Test on macOS
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    steps: *test
